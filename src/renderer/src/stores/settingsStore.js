@@ -6,6 +6,7 @@ import { create } from 'zustand';
  * Backing IPC (electron/preload.js -> src/main/ipcHandlers.js):
  *   window.api.settingsGet()           -> settingsService.loadSettings()
  *   window.api.settingsSetKey(p, k)    -> settingsService.setProviderKey(p, k)
+ *   window.api.modelsList(provider)    -> model catalog [{id,label,supportsImage}]
  *
  * SECURITY CONTRACT (mirrors settingsService): raw API keys never reach the
  * renderer. `keys` and `providers[*].apiKeyMasked` hold MASKED values only
@@ -78,6 +79,30 @@ function normalizeProviders(raw) {
 }
 
 /**
+ * Coerce a models:list response into a safe [{id,label,supportsImage}] array.
+ * Unknown/blank ids are dropped; label falls back to the id.
+ * @param {*} raw the models:list response
+ * @returns {Array<{id: string, label: string, supportsImage: boolean}>}
+ */
+function normalizeVideoModels(raw) {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const models = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id) {
+      continue;
+    }
+    models.push({
+      id: entry.id,
+      label: typeof entry.label === 'string' && entry.label ? entry.label : entry.id,
+      supportsImage: Boolean(entry.supportsImage)
+    });
+  }
+  return models;
+}
+
+/**
  * Derive the masked-keys map ({id: apiKeyMasked}) from a providers map.
  * @param {Record<string, {apiKeyMasked: string}>} providers
  * @returns {Record<string, string>}
@@ -102,6 +127,9 @@ export const useSettingsStore = create((set, get) => ({
 
   /** Model id of the active provider (convenience mirror of providers[activeProvider].model). */
   model: '',
+
+  /** Video model catalog for the active provider: [{id, label, supportsImage}]. Empty when the provider exposes no catalog (e.g. openrouter). */
+  videoModels: [],
 
   /** True once loadSettings() has completed successfully. */
   loaded: false,
@@ -204,5 +232,31 @@ export const useSettingsStore = create((set, get) => ({
         [activeProvider]: { ...providers[activeProvider], model: trimmed }
       }
     });
+  },
+
+  /**
+   * Fetch the video model catalog for one provider via the models:list IPC
+   * channel and store it in `videoModels`. An empty array means the provider
+   * exposes no catalog (e.g. openrouter) and the caller should fall back to a
+   * free-text model input.
+   * @param {string} provider one of PROVIDERS
+   * @returns {Promise<Array<{id: string, label: string, supportsImage: boolean}>>}
+   */
+  fetchVideoModels: async (provider) => {
+    const api = getApi();
+    if (!api || typeof api.modelsList !== 'function') {
+      warnNoApi(`modelsList(${JSON.stringify(provider)})`);
+      set({ videoModels: [] });
+      return [];
+    }
+    try {
+      const models = normalizeVideoModels(await api.modelsList(provider));
+      set({ videoModels: models });
+      return models;
+    } catch (err) {
+      console.error('[settingsStore] fetchVideoModels() failed:', err);
+      set({ videoModels: [] });
+      return [];
+    }
   }
 }));

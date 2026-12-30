@@ -150,6 +150,8 @@ export default function SettingsPage() {
   const setActiveProvider = useSettingsStore((s) => s.setActiveProvider);
   const saveKey = useSettingsStore((s) => s.saveKey);
   const setModel = useSettingsStore((s) => s.setModel);
+  const videoModels = useSettingsStore((s) => s.videoModels);
+  const fetchVideoModels = useSettingsStore((s) => s.fetchVideoModels);
 
   const entry = providers[activeProvider] || { hasKey: false, apiKeyMasked: '', model: '' };
 
@@ -164,6 +166,13 @@ export default function SettingsPage() {
   useEffect(() => {
     loadSettings();
   }, [loadSettings]);
+
+  // Refresh the video model catalog whenever the active provider changes
+  // (also runs on mount for the default provider). An empty catalog means the
+  // provider has no known models and the free-text input is used instead.
+  useEffect(() => {
+    fetchVideoModels(activeProvider);
+  }, [activeProvider, fetchVideoModels]);
 
   // Keep the model draft in sync when the active provider (or its stored
   // model, after a load/save) changes.
@@ -185,6 +194,12 @@ export default function SettingsPage() {
 
   const handleModelChange = (e) => {
     setModelDraft(e.target.value);
+  };
+
+  // Catalog dropdown selection commits immediately (no blur/Enter needed).
+  const handleModelSelect = (e) => {
+    setModelDraft(e.target.value);
+    setModel(e.target.value);
   };
 
   const handleModelBlur = () => {
@@ -311,20 +326,41 @@ export default function SettingsPage() {
           <label htmlFor="settings-model" style={styles.label}>
             Model id
           </label>
-          <input
-            id="settings-model"
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="e.g. wan-video/wan-2.1-t2v"
-            value={modelDraft}
-            onChange={handleModelChange}
-            onBlur={handleModelBlur}
-            onKeyDown={handleModelKeyDown}
-            style={styles.control}
-          />
+          {videoModels.length > 0 ? (
+            <select
+              id="settings-model"
+              value={modelDraft}
+              onChange={handleModelSelect}
+              style={{ ...styles.control, ...styles.select }}
+            >
+              {!videoModels.some((m) => m.id === modelDraft) && (
+                <option value={modelDraft}>{modelDraft || '— Select a model —'}</option>
+              )}
+              {videoModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                  {m.supportsImage ? ' (text+image)' : ''}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="settings-model"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="e.g. wan-video/wan-2.1-t2v"
+              value={modelDraft}
+              onChange={handleModelChange}
+              onBlur={handleModelBlur}
+              onKeyDown={handleModelKeyDown}
+              style={styles.control}
+            />
+          )}
           <p style={styles.hint}>
-            Provider-specific model/version identifier — sent with each generation request.
+            {videoModels.length > 0
+              ? 'Pick a model from the provider catalog — sent with each generation request. "(text+image)" models also accept an input image.'
+              : 'Provider-specific model/version identifier — sent with each generation request.'}
           </p>
         </div>
 
