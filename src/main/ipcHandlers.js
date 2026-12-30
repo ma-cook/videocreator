@@ -13,6 +13,7 @@
  *   'generation:submit'   -> jobQueueService.enqueueJob + videoGenerationService.submitGeneration
  *   'generation:poll'     -> videoGenerationService.pollGeneration(jobId)
  *   'jobs:list'           -> jobQueueService.listJobs()
+ *   'models:list'         -> modelCatalog.listModelsForProvider(provider)
  *
  * SECURITY CONTRACT:
  *  - This module runs only in the main process. Every value returned across
@@ -181,6 +182,19 @@ function registerIpcHandlers() {
   ipcMain.handle('generation:poll', handleGenerationPoll);
 
   ipcMain.handle('jobs:list', () => jobQueueService.listJobs());
+
+  // 'models:list'. Payload is optional ({provider}); null/undefined (or an
+  // empty/non-string provider) falls back to the active provider. Unknown
+  // providers make listModelsForProvider throw a TypeError, which is
+  // deliberately left to bubble so Electron serializes it to the renderer
+  // (err.message) per the SECURITY CONTRACT.
+  ipcMain.handle('models:list', (_event, payload) => {
+    const body = payload && typeof payload === 'object' ? payload : {};
+    const provider = typeof body.provider === 'string' && body.provider.length > 0
+      ? body.provider
+      : settingsService.getActiveProvider();
+    return require('./services/modelCatalog').listModelsForProvider(provider);
+  });
 
   registered = true;
 }
