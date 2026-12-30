@@ -7,5 +7,6 @@ contextBridge.exposeInMainWorld('api', {
   settingsSetKey: (provider, key) => ipcRenderer.invoke('settings:set-key', { provider, key }),
   generationSubmit: (request) => ipcRenderer.invoke('generation:submit', request),
   generationPoll: (jobId) => ipcRenderer.invoke('generation:poll', jobId),
-  jobsList: () => ipcRenderer.invoke('jobs:list')
+  jobsList: () => ipcRenderer.invoke('jobs:list'),
+  modelsList: (provider) => ipcRenderer.invoke('models:list', { provider })
 });
