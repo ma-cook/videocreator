@@ -4,7 +4,7 @@
  * videoGenerationService (Electron main process).
  *
  * Submits text+image -> video generation jobs to a remote provider and polls
- * them until completion. Two adapters are implemented:
+ * them until completion. Three adapters are implemented:
  *
  *  - Replicate: POST https://api.replicate.com/v1/predictions
  *      Auth:      `Authorization: Token <key>`
@@ -19,6 +19,15 @@
  *      Poll:      GET  https://queue.fal.run/<model-id>/requests/<request_id>/status
  *      Response:  GET  https://queue.fal.run/<model-id>/requests/<request_id>
  *      Auth:      `Authorization: Key <key>`
+ *
+ *  - NVIDIA NIM: POST https://ai.api.nvidia.com/v1/genai/nvidia/<model>
+ *      Auth:      `Authorization: Bearer <key>`
+ *      Body:      {prompt, duration, fps: 32, mode: 'inference'} plus
+ *                 {image: <data-uri>} for image-to-video requests; the frame
+ *                 rate is fixed at 32 (NVIDIA_FPS constant below).
+ *      Poll:      GET https://ai.api.nvidia.com/v1/genai/nvidia/<model>
+ *                 (or the responseUrl captured at submit time). A response
+ *                 without a job id is treated as a synchronous result.
  *
  * PROMPT POLICY: the user's prompt is forwarded to the provider VERBATIM.
  * This service never filters, trims into a rewrite, or "safety-wraps" the
@@ -38,6 +47,10 @@ const settingsService = require('./settingsService');
 
 const REPLICATE_API_BASE = 'https://api.replicate.com/v1';
 const FAL_QUEUE_BASE = 'https://queue.fal.run';
+const NVIDIA_API_BASE = 'https://ai.api.nvidia.com/v1/genai';
+
+/** NVIDIA NIM video generation endpoints expect a fixed frame rate. */
+const NVIDIA_FPS = 32;
 
 /** Canonical status vocabulary shared with the job queue. */
 const STATUS = Object.freeze({
@@ -154,7 +167,8 @@ function toImageUrl(imagePath) {
 /**
  * Map a provider-native status string onto the canonical vocabulary.
  * @param {string} raw
- * @param {'replicate'|'falai'} provider
+ * @param {'replicate'|'falai'|'nvidia'} provider ('nvidia' maps through the
+ *        generic branch below)
  * @returns {string} queued|running|done|error
  */
 function normalizeStatus(raw, provider) {
@@ -371,6 +385,96 @@ async function pollFal(jobId, ctx) {
 }
 
 /* ------------------------------------------------------------------ *
+ * NVIDIA NIM adapter (ai.api.nvidia.com)
+ * ------------------------------------------------------------------ */
+
+/**
+ * @param {{prompt: string, imagePath?: string, durationSeconds: number, model: string}} req
+ * @returns {Promise<{jobId: string, status: string, output?: string, error?: string}>}
+ */
+async function submitNvidia(req) {
+  const key = settingsService.getProviderKey('nvidia');
+  if (!key) {
+    throw new Error('No NVIDIA API key configured. Add one on the Settings page.');
+  }
+
+  /** @type {Record<string, *>} */
+  const payload = {
+    // Prompt is passed through VERBATIM — never filtered or rewritten.
+    prompt: req.prompt,
+    duration: req.durationSeconds,
+    fps: NVIDIA_FPS,
+    mode: 'inference'
+  };
+  if (req.imagePath) {
+    payload.image = toImageUrl(req.imagePath);
+  }
+
+  const result = assertOk(
+    await requestJson(`${NVIDIA_API_BASE}/nvidia/${req.model}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    }),
+    'nvidia',
+    'submit'
+  );
+
+  const body = result.body || {};
+  if (body.id) {
+    return {
+      jobId: body.id,
+      status: normalizeStatus(body.status, 'nvidia'),
+      output: extractOutput(body.output || body.video && body.video.url),
+      error: extractError(body)
+    };
+  }
+  // No job id: the NIM endpoint answered synchronously with the result.
+  return {
+    jobId: `nvsync-${Date.now()}`,
+    status: STATUS.DONE,
+    output: extractOutput(body.output || body.video && body.video.url),
+    error: extractError(body)
+  };
+}
+
+/**
+ * @param {string} jobId request id
+ * @param {{model: string, responseUrl?: string}} ctx
+ * @returns {Promise<{jobId: string, status: string, output?: string, error?: string}>}
+ */
+async function pollNvidia(jobId, ctx) {
+  const key = settingsService.getProviderKey('nvidia');
+  const url = ctx.responseUrl || `${NVIDIA_API_BASE}/nvidia/${ctx.model}`;
+
+  const result = assertOk(
+    await requestJson(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${key}` }
+    }),
+    'nvidia',
+    'poll'
+  );
+  const body = result.body || {};
+  const status = normalizeStatus(body.status, 'nvidia');
+
+  if (status !== STATUS.DONE) {
+    return { jobId, status, error: extractError(body) };
+  }
+
+  return {
+    jobId,
+    status,
+    output: extractOutput(body.output || body.video && body.video.url),
+    error: extractError(body)
+  };
+}
+
+/* ------------------------------------------------------------------ *
  * Public API
  * ------------------------------------------------------------------ */
 
@@ -414,9 +518,12 @@ async function submitGeneration(request) {
     result = await submitReplicate(normalized);
   } else if (provider === 'falai') {
     result = await submitFal(normalized);
+  } else if (provider === 'nvidia') {
+    result = await submitNvidia(normalized);
   } else {
     throw new Error(
-      `Provider "${provider}" does not support direct video generation in this build. Use replicate or falai.`
+      `Provider "${provider}" does not support direct video generation in this build. ` +
+        'Use replicate, falai or nvidia.'
     );
   }
 
@@ -447,6 +554,11 @@ async function pollGeneration(jobId) {
     throw new Error(`Job ${jobId} is already complete; re-read it from the job list instead.`);
   }
 
+  // Synchronous NVIDIA NIM responses are already final — nothing to poll.
+  if (jobId.startsWith('nvsync-')) {
+    throw new Error(`Job ${jobId} is already complete; re-read it from the job list instead.`);
+  }
+
   const ctx = pendingJobs.get(jobId);
   if (!ctx) {
     throw new Error(
@@ -455,9 +567,13 @@ async function pollGeneration(jobId) {
     );
   }
 
-  return ctx.provider === 'replicate'
-    ? pollReplicate(jobId, ctx)
-    : pollFal(jobId, ctx);
+  if (ctx.provider === 'replicate') {
+    return pollReplicate(jobId, ctx);
+  }
+  if (ctx.provider === 'nvidia') {
+    return pollNvidia(jobId, ctx);
+  }
+  return pollFal(jobId, ctx);
 }
 
 module.exports = {
