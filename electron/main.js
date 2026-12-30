@@ -3,6 +3,8 @@
 const { app, BrowserWindow } = require('electron');
 const path = require('path');
 
+const { registerIpcHandlers } = require('../src/main/ipcHandlers');
+
 const DEV_SERVER_URL = 'http://localhost:5173';
 
 /** @type {BrowserWindow | null} */
@@ -32,6 +34,10 @@ function createMainWindow() {
 }
 
 app.whenReady().then(() => {
+  // Must run after the app is ready: settingsService and jobQueueService
+  // resolve app.getPath('userData') lazily on first use.
+  registerIpcHandlers();
+
   createMainWindow();
 
   app.on('activate', () => {
