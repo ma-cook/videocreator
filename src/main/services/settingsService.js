@@ -14,14 +14,14 @@
  *  - saveSettings() refuses to persist raw keys; keys must go through
  *    setProviderKey().
  *
- * Supported providers: replicate, falai, openrouter.
+ * Supported providers: replicate, falai, nvidia, openrouter.
  */
 
 const { app } = require('electron');
 const Store = require('electron-store');
 
 /** Provider ids supported by the app (validated on every write). */
-const SUPPORTED_PROVIDERS = Object.freeze(['replicate', 'falai', 'openrouter']);
+const SUPPORTED_PROVIDERS = Object.freeze(['replicate', 'falai', 'nvidia', 'openrouter']);
 
 const DEFAULT_ACTIVE_PROVIDER = 'replicate';
 
@@ -34,6 +34,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   providers: Object.freeze({
     replicate: DEFAULT_PROVIDER_ENTRY,
     falai: DEFAULT_PROVIDER_ENTRY,
+    nvidia: DEFAULT_PROVIDER_ENTRY,
     openrouter: DEFAULT_PROVIDER_ENTRY
   })
 });
