@@ -24,8 +24,13 @@ import { create } from 'zustand';
  * console.warn so the app still builds and renders.
  */
 
-/** Provider ids supported by settingsService in the main process. */
-export const PROVIDERS = Object.freeze(['replicate', 'falai', 'openrouter']);
+/**
+ * Provider ids supported by settingsService in the main process.
+ * MUST match SUPPORTED_PROVIDERS in src/main/services/settingsService.js —
+ * these ids drive the Settings page dropdown, the default providers map, and
+ * the `provider` value sent with every generation:submit.
+ */
+export const PROVIDERS = Object.freeze(['replicate', 'falai', 'nvidia', 'openrouter']);
 
 const DEFAULT_ACTIVE_PROVIDER = 'replicate';
 
@@ -119,7 +124,7 @@ export const useSettingsStore = create((set, get) => ({
   /** Record<providerId, {hasKey, apiKeyMasked, model}> */
   providers: defaultProviders(),
 
-  /** Currently selected provider id ('replicate' | 'falai' | 'openrouter'). */
+  /** Currently selected provider id (one of PROVIDERS). */
   activeProvider: DEFAULT_ACTIVE_PROVIDER,
 
   /** Masked API keys, Record<providerId, 'sk-...abcd' | ''>. Never raw keys. */

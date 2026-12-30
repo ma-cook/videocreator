@@ -15,6 +15,10 @@
  *   'jobs:list'           -> jobQueueService.listJobs()
  *   'models:list'         -> modelCatalog.listModelsForProvider(provider)
  *
+ * Finished provider outputs are downloaded and ffmpeg-normalized into a local
+ * MP4 (see ffmpegService) before the job record is persisted; on any failure
+ * the provider URL / downloaded source is kept so the result is never lost.
+ *
  * SECURITY CONTRACT:
  *  - This module runs only in the main process. Every value returned across
  *    the IPC boundary is JSON-safe: settings are returned masked (no raw API
@@ -23,10 +27,13 @@
  *    Error with `message` only; renderer code reads `err.message`.
  */
 
-const { ipcMain } = require('electron');
+const { app, ipcMain } = require('electron');
+const fs = require('fs');
+const path = require('path');
 const settingsService = require('./services/settingsService');
 const jobQueueService = require('./services/jobQueueService');
 const videoGenerationService = require('./services/videoGenerationService');
+const ffmpegService = require('./services/ffmpegService');
 
 /** @type {boolean} guard so registerIpcHandlers() is idempotent */
 let registered = false;
@@ -69,6 +76,100 @@ function parseSubmitPayload(payload) {
   };
 }
 
+/** Directory (under userData) holding downloaded sources + normalized MP4s. */
+const VIDEOS_DIRNAME = 'videos';
+
+/** Longest single provider-output download before the fetch is aborted. */
+const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 1000;
+
+/**
+ * @param {*} value
+ * @returns {boolean} true when value is an http(s) URL string
+ */
+function isHttpUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
+
+/**
+ * File extension for a downloaded provider video, derived from its
+ * content-type header ('.bin' when unknown — never guessed from the URL).
+ * @param {string|undefined} contentType
+ * @returns {string}
+ */
+function extensionForContentType(contentType) {
+  const mime = String(contentType || '').split(';')[0].trim().toLowerCase();
+  if (mime === 'video/mp4' || mime === 'video/x-m4v') {
+    return '.mp4';
+  }
+  if (mime === 'video/webm') {
+    return '.webm';
+  }
+  if (mime === 'video/quicktime') {
+    return '.mov';
+  }
+  return '.bin';
+}
+
+/**
+ * Download a provider-produced video URL into <userData>/videos/, next to the
+ * normalized renders. The file persists as a playback fallback when the
+ * subsequent ffmpeg normalization fails.
+ * @param {string} url
+ * @param {string} jobId used only for a stable filename
+ * @returns {Promise<string>} absolute local path of the downloaded source
+ */
+async function downloadProviderVideo(url, jobId) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  if (!response.ok) {
+    throw new Error(`video download failed (HTTP ${response.status})`);
+  }
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType && !/^(video\/|application\/octet-stream)/i.test(contentType)) {
+    throw new Error(`provider returned "${contentType}" instead of a video`);
+  }
+  const safeId = String(jobId || 'job').replace(/[^\w.-]+/g, '_');
+  const dir = path.join(app.getPath('userData'), VIDEOS_DIRNAME);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const target = path.join(dir, `${safeId}-source${extensionForContentType(contentType)}`);
+  const buffer = Buffer.from(await response.arrayBuffer());
+  await fs.promises.writeFile(target, buffer);
+  return target;
+}
+
+/**
+ * Convert a provider output URL into a local, ffmpeg-normalized MP4 and return
+ * the outputPath to persist. Non-URL outputs pass through untouched; when the
+ * download or encode fails the original value (or the downloaded source file)
+ * is returned instead, so the provider's result is never lost to the renderer.
+ * @param {{jobId: string, output?: string}|null} result provider submit/poll result
+ * @param {number} [durationSeconds] requested clip length (falls back to the
+ *   ffmpegService default of 5s when unknown)
+ * @returns {Promise<string|undefined>} outputPath for the durable job record
+ */
+async function normalizeProviderOutput(result, durationSeconds) {
+  const output = result ? result.output : undefined;
+  if (!isHttpUrl(output)) {
+    return output;
+  }
+  let sourceFile = null;
+  try {
+    sourceFile = await downloadProviderVideo(output, result.jobId);
+    const normalizedPath = await ffmpegService.normalizeVideo(
+      sourceFile,
+      path.join(app.getPath('userData'), VIDEOS_DIRNAME),
+      { durationSeconds }
+    );
+    await fs.promises.rm(sourceFile, { force: true });
+    return normalizedPath;
+  } catch (err) {
+    console.error(
+      `[ipcHandlers] normalization failed for job ${result.jobId}; keeping ` +
+        `${sourceFile || output} (${err && err.message ? err.message : err})`
+    );
+    return sourceFile || output;
+  }
+}
+
 /**
  * 'generation:submit'.
  *
@@ -103,6 +204,10 @@ async function handleGenerationSubmit(_event, payload) {
 
     const submission = await videoGenerationService.submitGeneration(normalized);
 
+    // Synchronous providers deliver the video URL here — normalize it exactly
+    // like the poll path so outputPath is always a local playable file.
+    const outputPath = await normalizeProviderOutput(submission, request.durationSeconds);
+
     return jobQueueService.enqueueJob({
       jobId: submission.jobId,
       prompt: request.prompt,
@@ -111,7 +216,7 @@ async function handleGenerationSubmit(_event, payload) {
       provider,
       model,
       status: submission.status,
-      outputPath: submission.output,
+      outputPath,
       error: submission.error
     });
   } catch (err) {
@@ -142,19 +247,27 @@ async function handleGenerationPoll(_event, jobId) {
 
   const existing = jobQueueService.getJob(jobId);
   if (!existing) {
-    // Provider answered but no durable record exists (e.g. job submitted
-    // before the queue was persisted). Store what we now know.
-    return jobQueueService.enqueueJob({
-      jobId: result.jobId,
-      status: result.status,
-      outputPath: result.output,
-      error: result.error
-    });
+    // Provider answered but no durable record exists (e.g. the history file
+    // was cleared or the record predates persistence). enqueueJob requires a
+    // prompt, so record a placeholder instead of letting the poll fail.
+    try {
+      return jobQueueService.enqueueJob({
+        jobId,
+        prompt: '(recovered from provider — original request was not recorded)',
+        status: result.status,
+        outputPath: await normalizeProviderOutput(result),
+        error: result.error
+      });
+    } catch (enqueueErr) {
+      // Bookkeeping must never lose the poll result to the renderer.
+      console.error('[ipcHandlers] could not persist recovered job:', enqueueErr);
+      return result;
+    }
   }
 
   return jobQueueService.updateJob(jobId, {
     status: result.status,
-    outputPath: result.output,
+    outputPath: await normalizeProviderOutput(result, existing.durationSeconds),
     error: result.error
   });
 }

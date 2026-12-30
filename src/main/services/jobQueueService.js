@@ -14,10 +14,11 @@
  *     prompt,
  *     imagePath,        // local file path or http(s)/data: URL (may be null)
  *     durationSeconds,  // 3-20
- *     provider,         // 'replicate' | 'falai' | 'openrouter'
+ *     provider,         // 'replicate' | 'falai' | 'nvidia' | 'openrouter'
  *     model,
  *     status,           // 'queued' | 'running' | 'done' | 'error'
- *     outputPath,       // local normalized MP4 once ffmpegService has run
+ *     outputPath,       // local normalized MP4 (or downloaded source when
+ *                       // normalization failed) — never a bare provider URL
  *     error,            // human-readable failure reason when status = 'error'
  *     createdAt         // ISO timestamp
  *   }
