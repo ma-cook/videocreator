@@ -20,6 +20,7 @@ import { PROVIDERS, useSettingsStore } from '../stores/settingsStore.js';
 const PROVIDER_LABELS = {
   replicate: 'Replicate',
   falai: 'fal.ai',
+  nvidia: 'NVIDIA NIM',
   openrouter: 'OpenRouter'
 };
 

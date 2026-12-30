@@ -29,6 +29,9 @@
  *                 (or the responseUrl captured at submit time). A response
  *                 without a job id is treated as a synchronous result.
  *
+ *  (openrouter is text-only in this build — videoGenerationService rejects it;
+ *   see the settingsService provider list.)
+ *
  * PROMPT POLICY: the user's prompt is forwarded to the provider VERBATIM.
  * This service never filters, trims into a rewrite, or "safety-wraps" the
  * prompt — model choice is the user's responsibility (see Settings page).
@@ -166,6 +169,9 @@ function toImageUrl(imagePath) {
 
 /**
  * Map a provider-native status string onto the canonical vocabulary.
+ * Replicate and fal.ai have documented vocabularies; NVIDIA NIM responses are
+ * mapped through the same generic branch (ok/completed -> done, error/failed
+ * -> error, everything else -> running).
  * @param {string} raw
  * @param {'replicate'|'falai'|'nvidia'} provider ('nvidia' maps through the
  *        generic branch below)
@@ -180,7 +186,7 @@ function normalizeStatus(raw, provider) {
     if (s === 'failed' || s === 'canceled') return STATUS.ERROR;
     return STATUS.RUNNING;
   }
-  // fal.ai queue statuses
+  // fal.ai queue statuses; the same branch covers NVIDIA NIM statuses.
   if (s === 'in_queue') return STATUS.QUEUED;
   if (s === 'in_progress') return STATUS.RUNNING;
   if (s === 'completed' || s === 'ok') return STATUS.DONE;
@@ -523,7 +529,7 @@ async function submitGeneration(request) {
   } else {
     throw new Error(
       `Provider "${provider}" does not support direct video generation in this build. ` +
-        'Use replicate, falai or nvidia.'
+        'Use replicate, falai or nvidia (openrouter is text-only).'
     );
   }
 
